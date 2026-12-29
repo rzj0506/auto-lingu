@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         幻风灵谷挂机助手
 // @namespace    https://github.com/rzj0506/auto-lingu
-// @version      1.0.0
-// @description  自动按普攻 J，沿用游戏内的出招顺序。
+// @version      1.1.0
+// @description  通过游戏内置的自动练功寻怪、转向，并依照游戏设置出招。
 // @match        https://summon-gorge.github.io/*
-// @run-at       document-idle
+// @run-at       document-start
+// @sandbox      raw
 // @noframes
-// @grant        unsafeWindow
+// @grant        none
 // @homepageURL  https://github.com/rzj0506/auto-lingu
 // @updateURL    https://raw.githubusercontent.com/rzj0506/auto-lingu/main/auto-lingu.user.js
 // @downloadURL  https://raw.githubusercontent.com/rzj0506/auto-lingu/main/auto-lingu.user.js
@@ -15,20 +16,15 @@
 (() => {
     "use strict";
 
-    const canvas = document.querySelector("canvas#canvas");
-    if (!canvas) return;
+    if (location.pathname !== "/" && location.pathname !== "/index.html") return;
 
-    const pressMs = 90;
-    const releaseMs = 160;
-    let onFrame = null;
-    let frameId = null;
-    let attackPressed = false;
-    let manualAttack = false;
-    let nextChangeAt = 0;
+    const statusKey = "sg_auto";
+    const defaultTitle = "F8 切换游戏内置自动练功（游戏默认键 B）";
+    let hunting = false;
+    let pending = null;
 
     const button = document.createElement("button");
     button.type = "button";
-    button.title = "F8 开关挂机";
     button.setAttribute("aria-label", "挂机");
     button.style.cssText = [
         "position:fixed",
@@ -44,124 +40,80 @@
         "cursor:pointer",
     ].join(";");
 
-    function updateButton() {
-        const running = onFrame !== null;
-        button.textContent = running ? "挂机：开" : "挂机：关";
-        button.setAttribute("aria-pressed", String(running));
-        button.style.backgroundColor = running ? "#245a43" : "#212c46";
+    function updateButton(text, title = defaultTitle) {
+        button.textContent = text ?? (hunting ? "挂机：开" : "挂机：关");
+        button.title = title;
+        button.setAttribute("aria-pressed", String(hunting));
+        button.style.backgroundColor = hunting ? "#245a43" : "#212c46";
     }
 
-    function gameReady() {
-        return canvas.isConnected && document.getElementById("cover")?.hidden !== false;
-    }
-
-    function gameAcceptsInput() {
+    function inputCanvas() {
+        const canvas = document.querySelector("canvas#canvas");
         const active = document.activeElement;
-        return gameReady()
-            && document.getElementById("appbox")?.hidden !== false
-            && !document.getElementById("typing")
-            && (active === canvas || active === document.body || active === document.documentElement);
-    }
-
-    function sendAttack(type) {
-        canvas.dispatchEvent(new KeyboardEvent(type, {
-            key: "j",
-            code: "KeyJ",
-            keyCode: 74,
-            which: 74,
-            bubbles: true,
-            cancelable: true,
-        }));
-    }
-
-    function releaseAttack() {
-        if (!attackPressed) return;
-        attackPressed = false;
-        sendAttack("keyup");
-    }
-
-    function tick(now) {
-        frameId = null;
-
-        if (manualAttack || !gameAcceptsInput()) {
-            releaseAttack();
-            nextChangeAt = 0;
-        } else if (now >= nextChangeAt) {
-            if (attackPressed) {
-                releaseAttack();
-                nextChangeAt = now + releaseMs;
-            } else {
-                attackPressed = true;
-                sendAttack("keydown");
-                nextChangeAt = now + pressMs;
-            }
+        if (!canvas || document.getElementById("cover")?.hidden === false
+            || document.getElementById("appbox")?.hidden === false || document.getElementById("typing")) {
+            return null;
         }
-
-        // 游戏页面的帧调度也负责切到后台时的计时。
-        if (onFrame) frameId = unsafeWindow.requestAnimationFrame(onFrame);
+        return active === canvas || active === button || active === document.body
+            || active === document.documentElement ? canvas : null;
     }
 
-    function stop() {
-        onFrame = null;
-        if (frameId !== null) unsafeWindow.cancelAnimationFrame(frameId);
-        frameId = null;
-        releaseAttack();
-        updateButton();
+    function toggleHunt(canvas) {
+        if (pending !== null) return;
+
+        updateButton("挂机：切换中");
+        pending = setTimeout(() => {
+            pending = null;
+            updateButton("挂机未切换", "请确认已进入地图、已解锁自动练功，且游戏的自动键为 B。");
+        }, 1500);
+
+        canvas.focus({ preventScroll: true });
+        for (const type of ["keydown", "keyup"]) {
+            canvas.dispatchEvent(new KeyboardEvent(type, {
+                key: "b",
+                code: "KeyB",
+                bubbles: true,
+                cancelable: true,
+            }));
+        }
     }
 
-    function toggle() {
-        if (onFrame) {
-            stop();
-        } else {
-            if (!gameReady()) return;
-            nextChangeAt = 0;
-            const callback = (now) => {
-                if (onFrame === callback) tick(now);
-            };
-            onFrame = callback;
-            frameId = unsafeWindow.requestAnimationFrame(callback);
+    // 只使用当前页面的状态写入，避免把其他标签或上次游戏的状态当成当前状态。
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+        const result = Reflect.apply(setItem, this, arguments);
+        if (key === statusKey && this === window.localStorage && (value === "1" || value === "")) {
+            hunting = value === "1";
+            clearTimeout(pending);
+            pending = null;
             updateButton();
         }
-    }
-
-    function isAttackKey(event) {
-        return event.code === "KeyJ" || event.key === "j" || event.key === "J";
-    }
+        return result;
+    };
 
     button.addEventListener("click", () => {
-        if (gameReady()) canvas.focus({ preventScroll: true });
-        toggle();
+        const canvas = inputCanvas();
+        if (canvas) toggleHunt(canvas);
     });
 
     window.addEventListener("keydown", (event) => {
-        if (!event.isTrusted) return;
-
-        if (isAttackKey(event)) {
-            manualAttack = true;
-            releaseAttack();
-            return;
-        }
-
-        if (event.code !== "F8" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-        if (!onFrame && !gameAcceptsInput()) return;
+        if (!event.isTrusted || event.code !== "F8" || event.isComposing
+            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const canvas = inputCanvas();
+        if (!canvas) return;
 
         event.preventDefault();
         event.stopPropagation();
-        if (!event.repeat) toggle();
+        if (!event.repeat) toggleHunt(canvas);
     }, true);
-
-    window.addEventListener("keyup", (event) => {
-        if (event.isTrusted && isAttackKey(event)) manualAttack = false;
-    }, true);
-
-    window.addEventListener("blur", () => {
-        manualAttack = false;
-        releaseAttack();
-        nextChangeAt = 0;
-    });
-
-    window.addEventListener("pagehide", stop);
 
     updateButton();
-    document.body.append(button);
+    const mountButton = () => {
+        if (document.querySelector("canvas#canvas")) document.body.append(button);
+    };
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", mountButton, { once: true });
+    } else {
+        mountButton();
+    }
 })();
